@@ -1,0 +1,38 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Django
+db.sqlite3
+
+# === Secrets : JAMAIS commite ===
+.env
+*.env
+!.env.example
+
+# === Django (fichiers generes a l'execution) ===
+media/
+staticfiles/
+*.log
+
+# === Corpus PDF : non commite pour l'instant (13,3 Mo) ===
+# Decision a revoir plus tard, voir ROADMAP_IA.md etape 0.
+ai/Docs/
+
+# === Outils / editeurs ===
+.ruff_cache/
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+
+# NOTE : la ligne "uv.lock" a ete RETIREE volontairement de ce fichier.
+# Un lockfile DOIT etre commite : c'est lui qui garantit que tout le monde
+# (et le build Docker) installe exactement les memes versions.
