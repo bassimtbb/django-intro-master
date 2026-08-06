@@ -1,15 +1,22 @@
-"""Point de contact unique avec l'API Gemini, et construction du prompt.
+"""Moteur RAG : appels a l'API Gemini, construction du prompt, orchestration.
 
-Deux couches qui ne se melangent pas :
+Organisation du fichier, en trois couches qui ne se melangent pas :
 
 1. Appels reseau bruts (_client, embed_chunks, embed_query, call_llm) : un
    seul appel chacun, aucune logique metier. C'est la seule partie a reecrire
    pour changer de fournisseur.
 2. Construction du prompt (PROMPT_SYSTEME, GABARIT_PROMPT, build_prompt) :
    du texte, rien d'autre. Aucun reseau, aucune base.
+3. Orchestration (answer_question) : enchaine recherche, prompt, generation,
+   et ecrit les Message en base.
 
-Aucun acces a la base ici : c'est pour tenir cette promesse que la recherche
-par similarite vit dans ai/retrieval.py.
+/!\\ La couche 3 rompt volontairement la promesse "aucun acces a la base" que
+portait ce fichier aux etapes 4-5. Consequence a connaitre : ce fichier n'est
+plus le seul a devoir changer si l'on change de fournisseur, il faut aussi
+regarder ce que fait answer_question. La recherche par similarite reste, elle,
+dans ai/retrieval.py, et answer_question l'importe DANS son corps car
+retrieval importe deja embed_query d'ici : au niveau du module, les deux
+imports formeraient un cycle.
 
 Modeles retenus (verifies dans la doc Gemini en aout 2026, pas de memoire) :
 
@@ -25,11 +32,16 @@ Modeles retenus (verifies dans la doc Gemini en aout 2026, pas de memoire) :
   modele qui disparait.
 """
 
+import logging
 import math
 import os
 
 from google import genai
 from google.genai import types
+
+from ai.models import Message
+
+logger = logging.getLogger(__name__)
 
 MODELE_EMBEDDING = "gemini-embedding-001"
 MODELE_GENERATION = "gemini-3.6-flash"
@@ -46,7 +58,29 @@ DIMENSION = 1536
 # 8 chunks de ~400 mots ~= 5 000 tokens, sous la limite documentee de 8 192.
 TAILLE_LOT = 8
 
-# --- Construction du prompt -------------------------------------
+# Distance cosinus maximale pour qu'un passage soit juge pertinent.
+#
+# Valeur MESUREE a l'etape 5, pas choisie a vue. Meilleure distance obtenue
+# sur trois questions dont la reponse est dans le corpus : 0.212
+# (surendettement), 0.234 (DSP2), 0.248 (taux d'usure). Meilleure distance sur
+# une question hors sujet ("recette de la tarte aux pommes") : 0.479. Le trou
+# entre 0.25 et 0.48 est net ; 0.40 tombe au milieu et laisse de la marge des
+# deux cotes.
+#
+# A relire si le corpus change : le seuil depend du corpus, pas du modele.
+SEUIL_PERTINENCE = 0.40
+
+# Reponse renvoyee SANS appeler le LLM quand aucun passage ne passe le seuil.
+# Repondre "je ne sais pas" nous coute une phrase ; laisser le modele improviser
+# sur une procedure de surendettement peut couter beaucoup plus a la personne
+# qui lit.
+REPONSE_HORS_CORPUS = (
+    "Je n'ai pas trouve d'information sur ce sujet dans mes documents. "
+    "Ceux-ci portent sur le credit a la consommation, le surendettement et la "
+    "regulation bancaire en France."
+)
+
+# --- Couche 2 : construction du prompt -------------------------------------
 
 # Instructions envoyees dans le champ system_instruction de l'API, donc dans un
 # champ DISTINCT du contexte et de la question (voir call_llm). Ce n'est pas
@@ -244,4 +278,61 @@ def build_prompt(question, chunks):
     return GABARIT_PROMPT.format(
         contexte="\n\n".join(extraits),
         question=question.strip(),
+    )
+
+
+# --- Couche 3 : orchestration ----------------------------------------------
+
+
+def answer_question(conversation, question):
+    """Repond a `question` dans `conversation` et renvoie le Message assistant.
+
+    Enchaine : recherche des passages -> filtre de pertinence -> generation.
+    Les deux Message (utilisateur puis assistant) sont ecrits en base dans
+    l'ordre, pour que le fil reste relisable meme quand on a refuse de
+    repondre.
+
+    Le filtre est le point important : si AUCUN passage n'est sous
+    SEUIL_PERTINENCE, on renvoie REPONSE_HORS_CORPUS et on n'appelle pas le
+    LLM du tout. Deux raisons de couper ici plutot que de laisser le modele
+    dire lui-meme qu'il ne sait pas :
+    - on ne peut pas se faire contredire par un modele qui, malgre la consigne,
+      repondrait quand meme de memoire ;
+    - un appel reseau et des tokens economises a chaque question hors sujet.
+    """
+    # Import differe, pas au niveau du module : ai/retrieval.py importe
+    # embed_query depuis ce fichier, donc un import croise au niveau module
+    # formerait un cycle et echouerait au chargement.
+    from ai.retrieval import retrieve_relevant_chunks
+
+    Message.objects.create(
+        conversation=conversation,
+        role=Message.Role.USER,
+        content=question,
+    )
+
+    chunks = retrieve_relevant_chunks(question)
+    retenus = [c for c in chunks if c.distance <= SEUIL_PERTINENCE]
+    meilleure = f"{chunks[0].distance:.4f}" if chunks else "aucun chunk"
+
+    if not retenus:
+        logger.info(
+            "Question hors corpus (meilleure distance %s > seuil %.2f) : "
+            "aucun appel au LLM.", meilleure, SEUIL_PERTINENCE,
+        )
+        contenu = REPONSE_HORS_CORPUS
+    else:
+        logger.info(
+            "%d passage(s) retenu(s) sur %d (meilleure distance %s, seuil %.2f).",
+            len(retenus), len(chunks), meilleure, SEUIL_PERTINENCE,
+        )
+        contenu = call_llm(
+            build_prompt(question, retenus),
+            system_instruction=PROMPT_SYSTEME,
+        )
+
+    return Message.objects.create(
+        conversation=conversation,
+        role=Message.Role.ASSISTANT,
+        content=contenu,
     )
