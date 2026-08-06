@@ -1,9 +1,12 @@
 """Point de contact unique avec l'API Gemini.
 
-Deux fonctions, isolees volontairement : un seul appel reseau chacune, aucune
+Trois fonctions, isolees volontairement : un seul appel reseau chacune, aucune
 logique de prompt, aucun acces a la base. Tout le reste du projet (commandes,
 vues) passe par ici et ne connait pas le SDK. Changer de fournisseur = changer
 ce seul fichier.
+
+C'est pour tenir cette derniere phrase que la recherche par similarite vit
+dans ai/retrieval.py et non ici : elle interroge PostgreSQL, pas Gemini.
 
 Modeles retenus (verifies dans la doc Gemini en aout 2026, pas de memoire) :
 
@@ -118,6 +121,29 @@ def embed_chunks(texts, task_type="RETRIEVAL_DOCUMENT"):
             )
         vecteurs.append(_normaliser(valeurs))
     return vecteurs
+
+
+def embed_query(question):
+    """Transforme UNE question d'utilisateur en vecteur, pour la recherche.
+
+    Techniquement identique a embed_chunks sur un seul texte, avec UNE
+    difference qui n'est pas cosmetique : task_type="RETRIEVAL_QUERY".
+
+    Le modele projette une question et un passage differemment, exprès. Une
+    question ("Comment deposer un dossier ?") et le passage qui y repond
+    ("Le depot se fait aupres de la commission...") n'ont presque aucun mot en
+    commun ; sans cette distinction, leurs vecteurs seraient eloignes. Les deux
+    task_type rapprochent la question des passages qui REPONDENT, au lieu des
+    passages qui se RESSEMBLENT.
+
+    Consequence : indexer avec RETRIEVAL_DOCUMENT (voir embed_chunks) et
+    chercher avec RETRIEVAL_QUERY n'est pas une incoherence, c'est la
+    manipulation attendue. Utiliser le meme des deux cotes degrade la
+    recherche sans lever aucune erreur.
+    """
+    if not question or not question.strip():
+        raise ValueError("Question vide : rien a vectoriser.")
+    return embed_chunks([question], task_type="RETRIEVAL_QUERY")[0]
 
 
 def call_llm(prompt):
