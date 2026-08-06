@@ -1,5 +1,8 @@
 """Ingestion des PDF du corpus : PDF -> texte -> nettoyage -> chunks -> DocumentChunk.
 
+Le guide Socalfi est decoupe par entree de lexique et non a la fenetre
+glissante (voir DECOUPAGE_PAR_ENTREE et _est_titre_entree).
+
 Cette commande NE CALCULE AUCUN EMBEDDING. Extraire/decouper et vectoriser
 sont deux problemes differents ; les separer rend chacun deboguable seul.
 Les chunks sont donc crees avec embedding = NULL, et l'etape 4 les remplira
@@ -40,6 +43,18 @@ CORPUS = [
 # elle reste entiere dans au moins un des deux chunks.
 CHUNK_SIZE = 400
 CHUNK_OVERLAP = 50
+
+# Fichiers decoupes par ENTREE et non a la fenetre glissante. Reserve au guide
+# Socalfi, qui commence par un lexique de 49 termes : c'est le seul fichier du
+# corpus dont la structure le justifie (voir _est_titre_entree pour les
+# mesures). Les deux autres restent en decoupage generique.
+DECOUPAGE_PAR_ENTREE = {"guide_credit_consommation_socalfi.pdf"}
+
+# Seuils de detection d'un titre d'entree, calibres dans _est_titre_entree.
+MAX_MOTS_TITRE_ENTREE = 4
+PONCT_FINALE = ".;:,!?)"
+# Un bloc de 5 mots ou moins n'est qu'un titre orphelin : on le fusionne.
+MIN_MOTS_BLOC = 5
 
 # --- Nettoyage generique (aucune regle propre a un fichier precis) ---
 
@@ -213,6 +228,102 @@ def chunk_text(texte, size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
     return chunks
 
 
+def _est_titre_entree(ligne):
+    """Cette ligne est-elle le TERME d'une entree de lexique ?
+
+    Trois criteres, tous calibres sur des mesures reelles de
+    guide_credit_consommation_socalfi.pdf (681 lignes) et non a vue :
+
+    1. Au plus MAX_MOTS_TITRE_ENTREE mots. Le plus long terme reel du fichier
+       fait exactement 4 mots ("Coût total du crédit"). La distribution des
+       longueurs de ligne est nettement bimodale : les lignes sans ponctuation
+       finale se groupent a 1-7 mots (des titres) ou a 14-21 mots (du corps de
+       texte), avec ZERO ligne a 8 mots. La frontiere est donc mesuree, pas
+       choisie.
+    2. Ne finit pas par une ponctuation. Une definition finit par un point,
+       meme quand elle est courte ("crédits affectés."). C'est ce critere, et
+       non la longueur, qui separe un terme d'une fin de definition.
+    3. Commence par une majuscule. Ajoute apres mesure : sans lui, 65 lignes
+       etaient candidates au lieu de 49. Les 16 lignes en trop etaient un
+       fragment de mot coupe en fin de page ("payés"), deux URL, et 13 titres
+       de sections longues introduits par une puce ou un "o". Ce seul critere
+       les elimine toutes, sans faire perdre une seule vraie entree.
+
+    Limite connue et assumee : le dernier terme du lexique absorbe le debut
+    des sections longues qui le suivent, faute de terme suivant pour le
+    delimiter. Le garde-fou de taille dans chunk_par_entree le rattrape en
+    sous-decoupant ce bloc a la fenetre glissante.
+    """
+    s = ligne.strip()
+    if not s:
+        return False
+    if len(s.split()) > MAX_MOTS_TITRE_ENTREE:
+        return False
+    if s[-1] in PONCT_FINALE:
+        return False
+    return s[0].isupper()
+
+
+def chunk_par_entree(texte, size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
+    """Decoupe un lexique en blocs "un terme + sa definition".
+
+    Pourquoi ce mode existe : sur un lexique, la fenetre glissante de
+    chunk_text() coupe au mot 400 sans regarder le texte, et melange donc
+    plusieurs termes sans rapport dans un meme chunk. Mesure avant correction :
+    la question "Qu'est-ce que le taux d'usure ?" renvoyait un chunk qui
+    commencait sur TAEG et Taux debiteur. Un chunk qui traite d'un seul terme
+    est a la fois mieux retrouve et plus propre a coller dans un prompt.
+
+    Retombe sur chunk_text() si aucun titre n'est detecte : un fichier qui
+    n'est pas un lexique ne doit pas etre decoupe n'importe comment.
+    """
+    lignes = texte.split("\n")
+    debuts = [i for i, ligne in enumerate(lignes) if _est_titre_entree(ligne)]
+    if not debuts:
+        return chunk_text(texte, size, overlap)
+
+    blocs = []
+    # Ce qui precede le premier terme (page de titre, "Lexique :") forme son
+    # propre bloc : sans ca, ce texte serait purement perdu.
+    if debuts[0] > 0:
+        blocs.append(lignes[: debuts[0]])
+    for rang, debut in enumerate(debuts):
+        fin = debuts[rang + 1] if rang + 1 < len(debuts) else len(lignes)
+        blocs.append(lignes[debut:fin])
+
+    # Un titre suivi immediatement d'un autre titre ne donne pas un chunk
+    # utilisable : on le rattache au bloc suivant plutot que de creer une
+    # ligne en base qui ne contient qu'un mot.
+    fusionnes = []
+    attente = []
+    for bloc in blocs:
+        courant = attente + bloc
+        if sum(len(ligne.split()) for ligne in courant) <= MIN_MOTS_BLOC:
+            attente = courant
+            continue
+        fusionnes.append(courant)
+        attente = []
+    if attente:
+        if fusionnes:
+            fusionnes[-1].extend(attente)
+        else:
+            fusionnes.append(attente)
+
+    chunks = []
+    for bloc in fusionnes:
+        contenu = "\n".join(ligne for ligne in bloc if ligne.strip()).strip()
+        if not contenu:
+            continue
+        # Garde-fou : une "entree" plus longue qu'un chunk entier n'est pas une
+        # entree de lexique mais une section. On la sous-decoupe a la fenetre
+        # glissante, ce qui la ramene au comportement generique.
+        if len(contenu.split()) > size:
+            chunks.extend(chunk_text(contenu, size, overlap))
+        else:
+            chunks.append(contenu)
+    return chunks
+
+
 def mesurer(contenu):
     """Mesure la 'valeur informative' d'un chunk d'apres sa structure en lignes.
 
@@ -266,7 +377,11 @@ class Command(BaseCommand):
         nb_pages, brut = extract_text(chemin)
         propre, rapport = nettoyer(brut, nb_pages)
 
-        chunks = chunk_text(propre)
+        par_entree = chemin.name in DECOUPAGE_PAR_ENTREE
+        if par_entree:
+            chunks = chunk_par_entree(propre)
+        else:
+            chunks = chunk_text(propre)
 
         self.stdout.write(f"pages                  : {nb_pages}")
         self.stdout.write(
@@ -287,10 +402,13 @@ class Command(BaseCommand):
                 self.stdout.write(f"  titre courant retire ({n}x) : '{cle}'")
         else:
             self.stdout.write("  aucun titre courant repete detecte")
-        self.stdout.write(
-            f"chunks                 : {len(chunks)} "
-            f"({CHUNK_SIZE} mots, {CHUNK_OVERLAP} de chevauchement)"
+        mode = (
+            f"par entree de lexique, <= {MAX_MOTS_TITRE_ENTREE} mots par titre"
+            if par_entree
+            else f"fenetre glissante, {CHUNK_SIZE} mots, {CHUNK_OVERLAP} de chevauchement"
         )
+        self.stdout.write(f"decoupage              : {mode}")
+        self.stdout.write(f"chunks decoupes        : {len(chunks)}")
 
         # Signalement (jamais de suppression) des chunks a faible valeur.
         suspects = []
