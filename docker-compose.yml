@@ -1,0 +1,66 @@
+# Stack locale du projet : PostgreSQL + pgvector, et l'application Django.
+#
+#   docker compose up --build      demarre tout
+#   docker compose down            arrete (les donnees restent dans le volume)
+#   docker compose down -v         arrete ET supprime la base
+#
+# Les secrets ne sont PAS ici : ils viennent de .env (non versionne).
+
+services:
+  db:
+    # PAS postgres:16-alpine : l'extension pgvector n'y est pas installee, et
+    # la migration 0001 commence par VectorExtension() ("CREATE EXTENSION
+    # vector"), qui echouerait. Cette image est un PostgreSQL 16 standard avec
+    # pgvector deja compile dedans.
+    image: pgvector/pgvector:pg16
+    environment:
+      # Ces trois valeurs creent la base au premier demarrage. Elles doivent
+      # correspondre a ce que lit settings.py, d'ou la lecture du meme .env.
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB manquant dans .env}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER manquant dans .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant dans .env}
+    ports:
+      # Port publie sur l'hote pour que `uv run python manage.py ...` continue
+      # de fonctionner en local (POSTGRES_HOST=localhost dans .env).
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Sans ce test, `web` demarrerait pendant l'initialisation de PostgreSQL
+      # et son `manage.py migrate` echouerait sur "connection refused".
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build: .
+    # format: raw desactive l'interpolation des valeurs du .env.
+    # Sans lui, Compose interprete un '$' dans une valeur comme le debut d'une
+    # variable : une SECRET_KEY contenant "$qg" arrivait TRONQUEE dans le
+    # conteneur (50 caracteres cote hote, 41 dedans), donc des sessions et des
+    # jetons CSRF incompatibles entre `runserver` et Docker. Bug silencieux :
+    # aucune erreur, juste des deconnexions inexplicables.
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      # Ecrase POSTGRES_HOST=localhost du .env : dans le reseau Compose, la
+      # base s'appelle "db". "localhost" designerait le conteneur web lui-meme.
+      POSTGRES_HOST: db
+      PORT: 8000
+    ports:
+      # Port de l'HOTE surchargeable via WEB_PORT dans .env : utile quand un
+      # autre projet occupe deja 8000 ("port is already allocated").
+      # A l'interieur du conteneur, c'est toujours 8000.
+      - "${WEB_PORT:-8000}:8000"
+    volumes:
+      # Les PDF televerses (Document.file -> MEDIA_ROOT) survivent ainsi a une
+      # reconstruction de l'image, et restent visibles depuis l'hote.
+      - ./media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

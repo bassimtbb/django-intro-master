@@ -1,0 +1,19 @@
+# Ce qui ne doit pas entrer dans l'image.
+# Le .env en premier : les secrets sont injectes au RUNTIME (env_file),
+# jamais copies dans une couche d'image.
+.env
+
+.git
+.gitignore
+.venv
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+
+# Monte en volume par docker-compose, inutile de l'embarquer.
+media/
+
+*.sqlite3
+*.md
+!README.md
