@@ -2,20 +2,7 @@ from django.conf import settings
 from django.db import models
 from pgvector.django import VectorField
 
-# Dimension du vecteur d'embedding.
-#
-# /!\ VALEUR PROVISOIRE - A CONFIRMER A L'ETAPE 4 /!\
-# Cette valeur n'est PAS un choix libre : elle doit correspondre EXACTEMENT au
-# nombre de dimensions que produit le modele d'embedding qu'on choisira.
-# Quelques valeurs courantes, pour situer l'ordre de grandeur :
-#   - 1536  : dimension la plus repandue (celle qu'on prend en attendant)
-#   - 3072  : modeles "large"
-#   - 1024  : plusieurs modeles europeens / multilingues
-#   -  384  : petits modeles locaux type sentence-transformers MiniLM
-# Si on change ce nombre APRES avoir rempli la base, il faudra une migration
-# ET recalculer tous les embeddings deja stockes : un vecteur de 1536 nombres
-# n'est pas convertible en vecteur de 1024, il faut refaire passer le texte
-# dans le nouveau modele.
+
 EMBEDDING_DIM = 1536
 
 
@@ -87,9 +74,9 @@ class DocumentChunk(models.Model):
         related_name="chunks",
     )
     content = models.TextField()
-    embedding = VectorField(dimensions=EMBEDDING_DIM)
-    # Position du chunk dans le document (0, 1, 2...) : permet de remettre
-    # les morceaux dans l'ordre et de retrouver le contexte autour d'un chunk.
+
+    embedding = VectorField(dimensions=EMBEDDING_DIM, null=True)
+
     chunk_index = models.IntegerField()
 
     class Meta:
@@ -132,6 +119,5 @@ class Message(models.Model):
 
     class Meta:
         ordering = ["created_at"]
-
     def __str__(self):
         return f"{self.role}: {self.content[:50]}"
