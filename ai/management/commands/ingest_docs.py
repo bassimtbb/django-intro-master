@@ -1,7 +1,11 @@
 """Ingestion des PDF du corpus : PDF -> texte -> nettoyage -> chunks -> DocumentChunk.
 
-Le guide Socalfi est decoupe par entree de lexique et non a la fenetre
-glissante (voir DECOUPAGE_PAR_ENTREE et _est_titre_entree).
+Deux regles decidees apres le test de retrieval de l'etape 5, qui a montre sur
+des mesures ce que le decoupage generique coutait :
+- les chunks de sommaire ne sont plus seulement signales, ils sont FILTRES et
+  n'arrivent jamais en base (voir _traiter) ;
+- le guide Socalfi est decoupe par entree de lexique et non a la fenetre
+  glissante (voir DECOUPAGE_PAR_ENTREE et _est_titre_entree).
 
 Cette commande NE CALCULE AUCUN EMBEDDING. Extraire/decouper et vectoriser
 sont deux problemes differents ; les separer rend chacun deboguable seul.
@@ -329,7 +333,11 @@ def mesurer(contenu):
 
     Un sommaire ne se reconnait pas a ses mots mais a sa FORME : beaucoup de
     lignes courtes, dont une grande part se termine par un numero de page.
-    On ne supprime rien sur cette base -- on signale seulement.
+
+    Cette fonction ne decide rien : elle mesure et renvoie (mesures, suspect).
+    C'est l'appelant qui agit. Depuis l'etape 5, _traiter() n'ecrit PAS en base
+    un chunk pour lequel suspect vaut True (avant, il se contentait de le
+    signaler, et les sommaires finissaient dans le corpus).
     """
     lignes = [ligne for ligne in contenu.split("\n") if ligne.strip()]
     if len(lignes) < MIN_LIGNES_POUR_JUGER:
@@ -410,27 +418,33 @@ class Command(BaseCommand):
         self.stdout.write(f"decoupage              : {mode}")
         self.stdout.write(f"chunks decoupes        : {len(chunks)}")
 
-        # Signalement (jamais de suppression) des chunks a faible valeur.
-        suspects = []
+        # Filtrage A LA SOURCE des sommaires : un chunk detecte ici ne donnera
+        # jamais de ligne DocumentChunk. Avant, mesurer() ne faisait que
+        # signaler, et les deux sommaires du corpus se retrouvaient en base ;
+        # celui du guide surendettement remontait en 2e position sur une vraie
+        # question ("comment deposer un dossier"), volant une place a du
+        # contenu utile. Filtrer ici plutot qu'a la main rend l'exclusion
+        # reproductible si l'ingestion est relancee.
+        gardes = []
         for i, contenu in enumerate(chunks):
             mesures, suspect = mesurer(contenu)
             if suspect:
-                suspects.append((i, mesures))
-
-        if suspects:
-            self.stdout.write(self.style.WARNING(
-                f"{len(suspects)} chunk(s) SUSPECT(S) - faible valeur informative probable :"
-            ))
-            for i, m in suspects:
                 self.stdout.write(self.style.WARNING(
-                    f"  chunk {i:>3} | {m['lignes']:>3} lignes | "
-                    f"{m['courtes']:.0%} courtes | {m['numerotees']:.0%} finissent par un nombre"
+                    f"  IGNORE (sommaire) chunk decoupe n°{i} : "
+                    f"{mesures['lignes']} lignes, "
+                    f"{mesures['numerotees']:.0%} finissent par un nombre "
+                    f"(seuil {SEUIL_LIGNES_NUMEROTEES:.0%}) -> aucune ligne en base"
                 ))
-            self.stdout.write(self.style.WARNING(
-                "  -> a relire a la main. Rien n'a ete supprime."
-            ))
-        else:
-            self.stdout.write("aucun chunk suspect")
+            else:
+                gardes.append(contenu)
+
+        nb_ignores = len(chunks) - len(gardes)
+        self.stdout.write(
+            f"chunks conserves       : {len(gardes)} ({nb_ignores} sommaire(s) ignore(s))"
+        )
+        # Les chunks conserves sont renumerotes de 0 a n-1 : chunk_index est un
+        # ordre de lecture, pas une reference vers une position dans le PDF.
+        chunks = gardes
 
         debut = options["depuis_chunk"]
         for i, contenu in enumerate(chunks[debut:debut + options["apercu_chunks"]], start=debut):
