@@ -50,6 +50,24 @@ RE_LIGNE_PRODUCTION = re.compile(
     re.IGNORECASE,
 )
 
+# Zone a usage prive d'Unicode (U+E000-U+F8FF). Aucun caractere de cette plage
+# n'a de sens defini : leur apparence depend d'une police installee chez celui
+# qui a fabrique le PDF. Ici ce sont des puces de liste tirees de polices
+# symbole (Symbol, Wingdings) : mesure sur le corpus, 32 occurrences dans
+# 12 chunks sur 45, soit U+F0F0 (guide surendettement), U+F0A7 et U+F0B7
+# (guide Socalfi).
+#
+# Deux raisons de les traiter, pas seulement l'esthetique :
+# 1) Pour un LLM, ce sont des tokens sans signification, payes au prix des
+#    autres et qui n'apportent rien au sens du passage.
+# 2) Ils font LEVER UNE EXCEPTION a tout affichage vers une console Windows
+#    (UnicodeEncodeError, codec cp1252) : un simple print du chunk plante.
+#
+# Remplaces par un tiret ASCII et non par une espace : le tiret conserve
+# l'information "element de liste", et ne peut planter aucun affichage.
+RE_USAGE_PRIVE = re.compile(r"[-]")
+REMPLACEMENT_USAGE_PRIVE = "-"
+
 # Une ligne est consideree comme un titre courant si, une fois normalisee,
 # elle est courte ET revient sur au moins la MOITIE des pages. Le seuil est
 # proportionnel et non fixe : un vrai titre courant est imprime sur presque
@@ -110,15 +128,25 @@ def nettoyer(texte, nb_pages=1):
     pour que la suppression reste verifiable et non silencieuse.
     """
     lignes = texte.split("\n")
-    rapport = {"production": 0, "entetes": Counter(), "seuil": 0}
+    rapport = {"production": 0, "entetes": Counter(), "seuil": 0, "usage_prive": 0}
 
-    # 1. Lignes de production graphique.
+    # 1. Lignes de production graphique, et caracteres de la zone a usage
+    #    prive, dans la MEME passe : les deux sont du bruit d'impression, et
+    #    parcourir les lignes une seconde fois ne servirait a rien.
     gardees = []
     for ligne in lignes:
         if RE_LIGNE_PRODUCTION.search(ligne):
             rapport["production"] += 1
-        else:
-            gardees.append(ligne)
+            continue
+        # Le remplacement doit avoir lieu AVANT la detection des titres
+        # courants ci-dessous : _normaliser_ligne ne retire pas ces
+        # caracteres, donc deux titres identiques a la puce pres ne seraient
+        # pas reconnus comme le meme titre.
+        propre = RE_USAGE_PRIVE.sub(REMPLACEMENT_USAGE_PRIVE, ligne)
+        rapport["usage_prive"] += len(ligne) - len(
+            RE_USAGE_PRIVE.sub("", ligne)
+        )
+        gardees.append(propre)
 
     # 2. Titres courants, detectes par repetition et non par leur contenu.
     compteur = Counter()
@@ -246,6 +274,10 @@ class Command(BaseCommand):
             f"(-{len(brut) - len(propre)})"
         )
         self.stdout.write(f"lignes de production retirees : {rapport['production']}")
+        self.stdout.write(
+            f"caracteres usage prive remplaces par '{REMPLACEMENT_USAGE_PRIVE}' : "
+            f"{rapport['usage_prive']}"
+        )
         self.stdout.write(
             f"seuil titre courant    : {rapport['seuil']} occurrences "
             f"(moitie des {nb_pages} pages, plancher {ENTETE_MIN_REPETITIONS_PLANCHER})"
