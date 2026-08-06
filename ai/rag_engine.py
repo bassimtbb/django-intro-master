@@ -1,12 +1,15 @@
-"""Point de contact unique avec l'API Gemini.
+"""Point de contact unique avec l'API Gemini, et construction du prompt.
 
-Trois fonctions, isolees volontairement : un seul appel reseau chacune, aucune
-logique de prompt, aucun acces a la base. Tout le reste du projet (commandes,
-vues) passe par ici et ne connait pas le SDK. Changer de fournisseur = changer
-ce seul fichier.
+Deux couches qui ne se melangent pas :
 
-C'est pour tenir cette derniere phrase que la recherche par similarite vit
-dans ai/retrieval.py et non ici : elle interroge PostgreSQL, pas Gemini.
+1. Appels reseau bruts (_client, embed_chunks, embed_query, call_llm) : un
+   seul appel chacun, aucune logique metier. C'est la seule partie a reecrire
+   pour changer de fournisseur.
+2. Construction du prompt (PROMPT_SYSTEME, GABARIT_PROMPT, build_prompt) :
+   du texte, rien d'autre. Aucun reseau, aucune base.
+
+Aucun acces a la base ici : c'est pour tenir cette promesse que la recherche
+par similarite vit dans ai/retrieval.py.
 
 Modeles retenus (verifies dans la doc Gemini en aout 2026, pas de memoire) :
 
@@ -42,6 +45,54 @@ DIMENSION = 1536
 # gratuits limitent les requetes par minute).
 # 8 chunks de ~400 mots ~= 5 000 tokens, sous la limite documentee de 8 192.
 TAILLE_LOT = 8
+
+# --- Construction du prompt -------------------------------------
+
+# Instructions envoyees dans le champ system_instruction de l'API, donc dans un
+# champ DISTINCT du contexte et de la question (voir call_llm). Ce n'est pas
+# une preference de mise en forme : le modele traite ce champ comme des
+# consignes et non comme des donnees, ce qui rend plus difficile de les
+# contourner avec du texte venu d'un PDF.
+#
+# Regle 4 est la regle anti-hallucination reellement verifiable : elle porte
+# sur des elements factuels (chiffre, delai, taux) qu'on peut retrouver, ou
+# pas, dans le contexte fourni.
+PROMPT_SYSTEME = """Tu es un assistant qui repond a des questions sur le credit a la
+consommation, le surendettement et la regulation bancaire en France, en
+t'appuyant EXCLUSIVEMENT sur les extraits de documents officiels fournis.
+
+Regles imperatives :
+
+1. Ne reponds QU'A PARTIR DU CONTEXTE fourni. N'utilise aucune connaissance
+   exterieure, meme si la reponse te parait evidente.
+2. Si le contexte ne permet pas de repondre, dis-le explicitement :
+   "Les documents dont je dispose ne repondent pas a cette question."
+   Ne comble jamais un manque par une supposition.
+3. Si le contexte ne repond QU'EN PARTIE, reponds sur ce qui est couvert et
+   indique clairement ce qui manque. Une reponse partielle annoncee comme
+   telle vaut mieux qu'une reponse complete inventee.
+4. Ne produis AUCUN chiffre, delai, taux, montant, adresse ni etape de
+   procedure qui ne figure pas dans le contexte.
+5. Indique la source de ce que tu affirmes, en nommant le document.
+6. Reponds en francais, simplement et directement : la personne qui te lit
+   est peut-etre en difficulte financiere."""
+
+# Le contexte et la question, eux, partent dans le champ `input`. Les separer
+# ainsi permet de retoucher les consignes sans toucher au format des extraits,
+# et inversement.
+GABARIT_PROMPT = """CONTEXTE
+========
+{contexte}
+
+QUESTION
+========
+{question}"""
+
+# Delimiteurs explicites autour de chaque extrait. Deux raisons : le modele
+# doit voir ou commence et finit chaque passage pour ne pas fusionner deux
+# sources, et il doit disposer du titre du document pour pouvoir citer sa
+# source comme le demande la regle 5.
+GABARIT_EXTRAIT = "[EXTRAIT {n} | source : {source}]\n{contenu}\n[FIN EXTRAIT {n}]"
 
 
 # Client garde en cache au niveau du module. Deux raisons :
@@ -146,15 +197,51 @@ def embed_query(question):
     return embed_chunks([question], task_type="RETRIEVAL_QUERY")[0]
 
 
-def call_llm(prompt):
-    """Envoie un prompt brut au modele et renvoie sa reponse en texte.
+def call_llm(prompt, system_instruction=None):
+    """Envoie un prompt au modele et renvoie sa reponse en texte.
 
-    Aucune mise en forme de prompt ici : c'est le role de build_prompt
-    (etape 6). Cette fonction ne fait que l'appel reseau.
+    Aucune mise en forme ici : c'est le role de build_prompt. Cette fonction
+    ne fait que l'appel reseau.
+
+    system_instruction part dans un champ de requete DISTINCT de `input`
+    (verifie dans le schema du SDK : CreateModelInteraction accepte les deux).
+    Concatener les consignes au contexte aurait "marche" aussi, mais les deux
+    seraient alors indistinguables pour le modele, alors qu'ici les consignes
+    ne sont pas de la donnee.
     """
     client = _client()
-    reponse = client.interactions.create(
-        model=MODELE_GENERATION,
-        input=prompt,
-    )
+    corps = {"model": MODELE_GENERATION, "input": prompt}
+    if system_instruction:
+        corps["system_instruction"] = system_instruction
+    reponse = client.interactions.create(**corps)
     return reponse.output_text
+
+
+def build_prompt(question, chunks):
+    """Assemble les passages retrouves et la question en un seul texte.
+
+    Ne contient PAS les consignes : elles partent dans system_instruction
+    (voir PROMPT_SYSTEME et call_llm). Ce decoupage permet de retoucher l'un
+    sans relire l'autre.
+
+    Chaque extrait est encadre de delimiteurs numerotes et porte le titre de
+    son document d'origine, ce qui donne au modele de quoi citer sa source.
+    L'ordre est celui du retrieval, donc du plus proche au plus loin : le
+    passage le plus pertinent est en premier.
+
+    La distance n'est volontairement PAS mise dans le prompt : c'est une
+    mesure interne, et l'y faire figurer invite le modele a la recopier dans
+    sa reponse.
+    """
+    extraits = [
+        GABARIT_EXTRAIT.format(
+            n=n,
+            source=chunk.document.title,
+            contenu=chunk.content.strip(),
+        )
+        for n, chunk in enumerate(chunks, start=1)
+    ]
+    return GABARIT_PROMPT.format(
+        contexte="\n\n".join(extraits),
+        question=question.strip(),
+    )
