@@ -1,0 +1,46 @@
+:root {
+
+  --couleur-fond: #f7f7f5;
+  --couleur-surface: #ffffff;
+
+  --couleur-surface-accent: #eef2fb;
+  --couleur-bordure: #dcdcd6;
+
+  --couleur-texte: #1f2024;
+
+  --couleur-texte-faible: #5c5f66;
+
+  --couleur-accent: #2f5bd0;
+  --couleur-accent-contraste: #ffffff;
+
+  --couleur-erreur: #b3261e;
+  --couleur-erreur-fond: #fdecea;
+
+  --espace-1: 0.25rem;
+  --espace-2: 0.5rem;
+  --espace-3: 1rem;
+  --espace-4: 1.5rem;
+  --espace-5: 2.5rem;
+
+  --police: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --taille-petite: 0.8125rem;
+  --taille-base: 1rem;
+  --taille-titre: 1.375rem;
+
+  --graisse-normale: 400;
+  --graisse-forte: 600;
+
+  --interligne: 1.55;
+
+  --rayon: 8px;
+  --rayon-petit: 4px;
+  --largeur-lisible: 62rem;
+  --largeur-carte: 26rem;
+
+  --duree-chargement: 1.4s;
+  --courbe-chargement: cubic-bezier(0.4, 0, 0.2, 1);
+
+  --decalage-chargement: 0.15s;
+  --duree-transition: 160ms;
+}

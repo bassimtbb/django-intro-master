@@ -1,0 +1,23 @@
+{% load static %}
+<link rel="stylesheet" href="{% static 'ai/css/tokens.css' %}">
+<link rel="stylesheet" href="{% static 'ai/css/app.css' %}">
+
+<div class="carte">
+  <h1>Connexion</h1>
+
+  {% if form.errors %}
+    <ul class="messages">
+      <li>Identifiants incorrects.</li>
+    </ul>
+  {% endif %}
+
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Se connecter</button>
+  </form>
+
+  <p class="aide">
+    Pas encore de compte ? <a href="{% url 'inscription' %}">En creer un</a>.
+  </p>
+</div>

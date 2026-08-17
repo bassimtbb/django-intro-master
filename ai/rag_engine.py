@@ -46,51 +46,19 @@ logger = logging.getLogger(__name__)
 MODELE_EMBEDDING = "gemini-embedding-001"
 MODELE_GENERATION = "gemini-3.6-flash"
 
-# Doit correspondre EXACTEMENT a EMBEDDING_DIM dans ai/models.py : c'est la
-# taille de colonne declaree en base (vector(1536)). Un ecart ferait echouer
-# l'insertion.
 DIMENSION = 1536
 
-# Nombre de textes envoyes par appel. L'API facture au TOKEN, pas a la
-# requete : batcher ne change pas le cout, mais divise le nombre d'appels,
-# donc le temps total et surtout la consommation de quota (les paliers
-# gratuits limitent les requetes par minute).
-# 8 chunks de ~400 mots ~= 5 000 tokens, sous la limite documentee de 8 192.
 TAILLE_LOT = 8
 
-# Distance cosinus maximale pour qu'un passage soit juge pertinent.
-#
-# Valeur MESUREE a l'etape 5, pas choisie a vue. Meilleure distance obtenue
-# sur trois questions dont la reponse est dans le corpus : 0.212
-# (surendettement), 0.234 (DSP2), 0.248 (taux d'usure). Meilleure distance sur
-# une question hors sujet ("recette de la tarte aux pommes") : 0.479. Le trou
-# entre 0.25 et 0.48 est net ; 0.40 tombe au milieu et laisse de la marge des
-# deux cotes.
-#
-# A relire si le corpus change : le seuil depend du corpus, pas du modele.
 SEUIL_PERTINENCE = 0.40
 
-# Reponse renvoyee SANS appeler le LLM quand aucun passage ne passe le seuil.
-# Repondre "je ne sais pas" nous coute une phrase ; laisser le modele improviser
-# sur une procedure de surendettement peut couter beaucoup plus a la personne
-# qui lit.
 REPONSE_HORS_CORPUS = (
     "Je n'ai pas trouve d'information sur ce sujet dans mes documents. "
     "Ceux-ci portent sur le credit a la consommation, le surendettement et la "
     "regulation bancaire en France."
 )
 
-# --- Couche 2 : construction du prompt -------------------------------------
 
-# Instructions envoyees dans le champ system_instruction de l'API, donc dans un
-# champ DISTINCT du contexte et de la question (voir call_llm). Ce n'est pas
-# une preference de mise en forme : le modele traite ce champ comme des
-# consignes et non comme des donnees, ce qui rend plus difficile de les
-# contourner avec du texte venu d'un PDF.
-#
-# Regle 4 est la regle anti-hallucination reellement verifiable : elle porte
-# sur des elements factuels (chiffre, delai, taux) qu'on peut retrouver, ou
-# pas, dans le contexte fourni.
 PROMPT_SYSTEME = """Tu es un assistant qui repond a des questions sur le credit a la
 consommation, le surendettement et la regulation bancaire en France, en
 t'appuyant EXCLUSIVEMENT sur les extraits de documents officiels fournis.
@@ -111,9 +79,6 @@ Regles imperatives :
 6. Reponds en francais, simplement et directement : la personne qui te lit
    est peut-etre en difficulte financiere."""
 
-# Le contexte et la question, eux, partent dans le champ `input`. Les separer
-# ainsi permet de retoucher les consignes sans toucher au format des extraits,
-# et inversement.
 GABARIT_PROMPT = """CONTEXTE
 ========
 {contexte}
@@ -122,20 +87,9 @@ QUESTION
 ========
 {question}"""
 
-# Delimiteurs explicites autour de chaque extrait. Deux raisons : le modele
-# doit voir ou commence et finit chaque passage pour ne pas fusionner deux
-# sources, et il doit disposer du titre du document pour pouvoir citer sa
-# source comme le demande la regle 5.
 GABARIT_EXTRAIT = "[EXTRAIT {n} | source : {source}]\n{contenu}\n[FIN EXTRAIT {n}]"
 
 
-# Client garde en cache au niveau du module. Deux raisons :
-# 1) Correction d'un bug reel : ecrire _client().models.embed_content(...) cree
-#    un client TEMPORAIRE que plus aucune reference ne retient pendant l'appel.
-#    Python le collecte, son destructeur ferme le client HTTP sous-jacent, et
-#    la requete echoue sur "Cannot send a request, as the client has been closed".
-# 2) Un client reutilise garde son pool de connexions ouvert, au lieu d'en
-#    rouvrir un a chaque appel.
 _CLIENT = None
 
 
@@ -281,9 +235,6 @@ def build_prompt(question, chunks):
     )
 
 
-# --- Couche 3 : orchestration ----------------------------------------------
-
-
 def answer_question(conversation, question):
     """Repond a `question` dans `conversation` et renvoie le Message assistant.
 
@@ -300,9 +251,6 @@ def answer_question(conversation, question):
       repondrait quand meme de memoire ;
     - un appel reseau et des tokens economises a chaque question hors sujet.
     """
-    # Import differe, pas au niveau du module : ai/retrieval.py importe
-    # embed_query depuis ce fichier, donc un import croise au niveau module
-    # formerait un cycle et echouerait au chargement.
     from ai.retrieval import retrieve_relevant_chunks
 
     Message.objects.create(

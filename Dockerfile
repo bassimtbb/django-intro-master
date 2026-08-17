@@ -49,4 +49,10 @@ USER django
 # docker-compose impose PORT=8000 et publie 8000.
 EXPOSE 7860
 
-CMD ["sh", "-c", "python manage.py migrate --noinput && gunicorn --bind 0.0.0.0:${PORT:-7860} --workers 2 --threads 4 django_intro.wsgi:application"]
+# collectstatic AVANT gunicorn, et non pendant la construction de l'image :
+# WhiteNoise recense le contenu de STATIC_ROOT au demarrage de l'application,
+# donc les fichiers doivent s'y trouver avant que gunicorn ne serve la premiere
+# requete. Les trois etapes sont enchainees par && : si une migration ou la
+# collecte echoue, le conteneur s'arrete au lieu de servir une application a
+# moitie prete.
+CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn --bind 0.0.0.0:${PORT:-7860} --workers 2 --threads 4 django_intro.wsgi:application"]

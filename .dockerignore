@@ -14,6 +14,10 @@ __pycache__/
 # Monte en volume par docker-compose, inutile de l'embarquer.
 media/
 
+# Genere par collectstatic au demarrage du conteneur : une copie locale
+# n'apporterait rien et risquerait de masquer des fichiers plus recents.
+staticfiles/
+
 *.sqlite3
 *.md
 !README.md

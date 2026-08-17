@@ -1,0 +1,23 @@
+{% load static %}
+<link rel="stylesheet" href="{% static 'ai/css/tokens.css' %}">
+<link rel="stylesheet" href="{% static 'ai/css/app.css' %}">
+
+<div class="carte">
+  <h1>Creer un compte</h1>
+
+  {% if formulaire.non_field_errors %}
+    <ul class="messages">
+      {% for erreur in formulaire.non_field_errors %}<li>{{ erreur }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+
+  <form method="post">
+    {% csrf_token %}
+    {{ formulaire.as_p }}
+    <button type="submit">Creer mon compte</button>
+  </form>
+
+  <p class="aide">
+    Deja un compte ? <a href="{% url 'login' %}">Se connecter</a>.
+  </p>
+</div>

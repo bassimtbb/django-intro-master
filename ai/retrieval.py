@@ -15,10 +15,6 @@ from pgvector.django import CosineDistance
 from ai.models import DocumentChunk
 from ai.rag_engine import embed_query
 
-# Nombre de passages renvoyes par defaut. Compromis a assumer devant le jury :
-# trop peu (1-2) et la reponse manque un passage complementaire ; trop
-# (15-20) et on noie la phrase utile dans du bruit tout en gonflant le prompt,
-# donc le cout et la latence. 5 chunks de ~400 mots ~= 2 000 mots de contexte.
 NB_CHUNKS_PAR_DEFAUT = 5
 
 
@@ -46,11 +42,7 @@ def retrieve_relevant_chunks(question, k=NB_CHUNKS_PAR_DEFAUT):
 
     return list(
         DocumentChunk.objects
-        # Un chunk non vectorise n'a rien a quoi se comparer. Sans ce filtre,
-        # PostgreSQL renverrait NULL comme distance, et l'ordre serait faux.
         .filter(embedding__isnull=False)
-        # select_related : on affiche presque toujours le titre du document
-        # source (citation de la source). Sans lui, k requetes SQL de plus.
         .select_related("document")
         .annotate(distance=CosineDistance("embedding", vecteur))
         .order_by("distance")[:k]

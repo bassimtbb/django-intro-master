@@ -1,0 +1,52 @@
+{% load static %}
+<link rel="stylesheet" href="{% static 'ai/css/tokens.css' %}">
+<link rel="stylesheet" href="{% static 'ai/css/app.css' %}">
+
+<div class="entete">
+  <div>
+    <h1>Assistant credit et surendettement</h1>
+    <p class="entete__info">
+      Connecte en tant que <strong>{{ user.get_username }}</strong> &middot;
+      guide surendettement de la Banque de France, guide du credit a la
+      consommation, document ACPR sur l'Open banking.
+    </p>
+  </div>
+
+  <form method="post" action="{% url 'logout' %}">
+    {% csrf_token %}
+    <button type="submit" class="bouton--discret">Se deconnecter</button>
+  </form>
+</div>
+
+{% if messages %}
+  <ul class="messages">
+    {% for message in messages %}<li>{{ message }}</li>{% endfor %}
+  </ul>
+{% endif %}
+
+<div class="fil" data-fil>
+  {% for echange in echanges %}
+    <article class="message message--{{ echange.role }}">
+      <p class="message__auteur">
+        {% if echange.role == "user" %}Vous{% else %}Assistant{% endif %}
+      </p>
+      <div class="message__contenu">{{ echange.content }}</div>
+    </article>
+  {% endfor %}
+</div>
+
+<p class="entete__info" data-fil-vide {% if echanges %}hidden{% endif %}>
+  Aucun message pour l'instant. Pose ta premiere question.
+</p>
+
+<form method="post" data-formulaire-question>
+  {% csrf_token %}
+  <label for="question">Ta question</label>
+  <textarea id="question" name="question" rows="3" required></textarea>
+  <p>
+    <button type="submit">Envoyer</button>
+  </p>
+</form>
+
+
+<script src="{% static 'ai/js/chat.js' %}" defer></script>
